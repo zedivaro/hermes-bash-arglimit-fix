@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   windows:
-    name: Windows / Python 3.14
+    name: Windows / Python 3.13
     runs-on: windows-latest
     timeout-minutes: 30
 
@@ -22,7 +22,9 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.14"
+          # Hermes v0.23.5 pins Pillow 13 on Python 3.14, which conflicts with
+          # browser-harness's Pillow 12.3.0 dependency; 3.13 is the stable CI target.
+          python-version: "3.13"
 
       - name: Check out Hermes Agent
         uses: actions/checkout@v4

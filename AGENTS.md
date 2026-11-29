@@ -127,8 +127,10 @@ v3.1.0 已处理 v3.0.0 的已知缺口：
 
 - 公开仓库地址按 `zedivaro/hermes-bash-arglimit-fix` 编写；README 安装命令为
   `hermes plugins install zedivaro/hermes-bash-arglimit-fix --enable`。
-- CI 是 `.github/workflows/tests.yml`：Windows runner + Python 3.14，检出 Hermes
-  `v0.23.5` 到 `.hermes-agent`，安装后用系统 Git Bash 跑完整测试。
+- CI 是 `.github/workflows/tests.yml`：Windows runner + Python 3.13，检出 Hermes
+  `v0.23.5` 到 `.hermes-agent`，安装后用系统 Git Bash 跑完整测试。使用 3.13 是因为
+  Hermes v0.23.5 在 Python 3.14 下固定 Pillow 13，而 browser-harness 固定
+  Pillow 12.3.0，pip 无法解析；插件本身仍声明支持 3.11–3.14。
 - 发布流程：同步 `__init__.py` 与 `plugin.yaml` 版本 → 更新 `CHANGELOG.md` → 跑测试 →
   提交 → 打 `vX.Y.Z` tag。推送和创建 GitHub Release 属于工作目录外操作，需用户授权。
 - 不要在 CI 或本地测试中写入仓库外的持久文件；测试临时文件必须位于仓库内或系统临时目录。
