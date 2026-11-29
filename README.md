@@ -1,4 +1,4 @@
-# hermes-bash-arglimit-fix
+# hermes-bash-arglimit-fix v3.1.0
 
 修复 Windows 版 Hermes 在 Git for Windows 上的终端截断问题：不再把生成的 wrapper
 塞进 `bash -c`，而是写入临时脚本文件，用 `bash <file>` 执行。
@@ -15,15 +15,15 @@
 Hermes 把每条终端命令包进一个生成的 bash 脚本（含环境快照、passthrough 变量、
 cwd marker、退出码处理），再以 `bash -c <脚本>` 交给 Git-Bash。
 
-Git for Windows 的 MSYS 运行时会把 `-c` 的脚本**整体硬截断在 8186 字节**：
+Git for Windows 的 MSYS 运行时会把 `-c` 的脚本**整体硬截断在 8186 个字符**：
 
-- 空命令的 wrapper 约 8.2 KB，`echo hi` 约 8.3 KB
-- 截断点落在 wrapper 中部，尾部的快照重写、cwd marker、`exit` 全部丢失
+- 当前 Hermes 的空命令 wrapper 约 1.2 KB，`echo hi` 约 1.2 KB
+- wrapper 加上用户命令超过 8186 字符时，截断点落在用户命令或 wrapper 尾部，
+  尾部的快照重写、cwd marker、`exit` 全部丢失
 - 截断落在引号内时，bash 报 `unexpected EOF while looking for matching `'`
-- 即使命令本身很短，只要 wrapper 超限就会触发；旧版“压缩 passthrough”方案下，
-  单条用户命令超过约 5.7 KB 仍会触发。v3 不再依赖压缩 wrapper。
+- 因此单条用户命令超过约 7 KB 就会触发；v3 不再依赖压缩 wrapper。
 
-注意：`BASH_EXECUTION_STRING` 也显示为 8186 字节，但这只是结果，不是原因；实际执行的
+注意：`BASH_EXECUTION_STRING` 也显示为 8186 个字符，但这只是结果，不是原因；实际执行的
 脚本同样被截断。截断后如果最后一个完整命令恰好是 `echo`，退出码仍可能是 0，所以不能
 只看退出码判断是否发生截断。
 
@@ -36,12 +36,18 @@ Git for Windows 的 MSYS 运行时会把 `-c` 的脚本**整体硬截断在 8186
 [bash, ("-l"), "-c", script]   ->   [bash, ("-l"), /c/.../hermes-bash-XXXX.sh]
 ```
 
-脚本写入临时 `.sh` 文件，argv 只包含短路径，不再受 8186 字节限制。只有精确匹配
-bash + `-c` 的调用会被转换；其他程序、非 bash 的 `Popen`、非 `-c` 的调用都原样透传。
-补丁幂等、fail-open：写文件或 spawn 失败时回退到原来的 `bash -c`。
+脚本写入临时 `.sh` 文件，argv 只包含短路径，不再受 8186 个字符限制。只有精确匹配
+bash + `-c` 的调用会被转换；其他程序、非 bash 的 `Popen`、`shell=True`、非 bash 的
+`executable=`、非 `-c` 的调用都原样透传。补丁幂等，并会解包旧版本插件留下的代理。
 
-临时脚本在子进程退出后由后台线程删除；Hermes 自身异常崩溃时可能残留在系统临时目录，
-由操作系统清理。
+写文件或 spawn 失败时采用 fail-closed：只有脚本长度不超过 8000 个字符才回退到原来的
+`bash -c`；更长的脚本会抛出 `RuntimeError`，绝不执行被截断的前缀。Popen 成功后的记账、
+诊断和清理线程启动全部是 best-effort，不会因异常触发第二次 spawn。包含 NUL 的脚本直接
+拒绝。
+
+临时脚本通常由后台线程在子进程退出后删除；Hermes 崩溃或清理线程启动失败时可能残留在系统临时目录。
+Windows 不会在崩溃后自动清空 `%TEMP%`，这些文件需要手动删除，或由 Storage Sense / 磁盘清理
+等系统维护机制移除。
 
 ### 为什么统一用脚本文件，而不是 `bash -s`
 
@@ -54,7 +60,7 @@ stdin（`sudo -S`、`cat > file`），只能再分出一条“写临时文件”
 - 脚本从文件读取，命令的 stdin 保持调用方设置的值（普通命令是 `DEVNULL`，
   带 `stdin_data` 时是 `PIPE`），与 `bash -c` 完全一致
 - 不需要 brace group、不需要 `-s`、不需要区分两条 spawn 路径
-- 文件本身没有 8186 字节限制
+- 文件本身没有 8186 字符限制
 
 ### `stdin_data` 在 Hermes 中确实存在
 
@@ -104,21 +110,28 @@ python tests/test_bash_script_file.py
 
 测试覆盖：
 
-- `-c` 调用形状识别（含 `-l`、非 bash、非 `-c`）
+- `-c` 调用形状识别（含 `-l`、`-x`、非 bash、非 `-c`、非字符串脚本）
 - spawn 使用临时脚本文件、argv 不含 `-c`、文件被清理
 - 脚本内 `read` 的 stdin 是 `/dev/null`，与 `bash -c` 一致
 - 带 `stdin_data` 时 `cat` 收到输入
-- 超过 8186 字节的脚本完整执行
-- 非 bash 的 `Popen` 不受影响、`apply()` 幂等
+- 超过 8186 字符的脚本完整执行
+- 非 bash 的 `Popen`、`shell=True`、非 bash `executable=` 原样透传
+- `apply()` 幂等，并能解包带旧标记的代理
+- 写文件失败：长脚本 fail-closed，短脚本回退；清理线程启动失败不会重复执行
+- NUL 脚本被拒绝；`fdopen` 失败时原始 fd 被关闭
+- UNC 与扩展长度路径转成 MSYS 形式
 - `LocalEnvironment` 端到端：`BASH_EXECUTION_STRING` 为 UNSET、9 KB 命令、跨命令 export、
   `false` 退出码、管道、`stdin_data`、`pwd`
-- 原版 `bash -c` 的 8186 字节截断复现（未来 bash 修复时自动 skip）
+- 原版 `bash -c` 的 8186 字符截断复现（未来 bash 修复时自动 skip）
+
+共 19 个测试；非 Windows 平台在未设置 `HERMES_BASH_SCRIPT_FORCE=1` 时会跳过转换、清理 watcher、路径和集成用例，仍会运行 8 个不依赖 bash 的单元、透传、apply 和 fd 清理用例。
 
 ## 已知限制
 
 - 默认只在 Windows 启用；其他平台需要 `HERMES_BASH_SCRIPT_FORCE=1` 才会转换。
+- 转换失败时，超过 8000 字符的脚本会直接报错而不是回退，这是为了避免执行截断前缀。
 - `$0`/`BASH_SOURCE` 会指向临时脚本路径而不是 `bash`；Hermes 生成的 wrapper 不使用
   这两个变量，但用户命令若依赖它们会看到差异。
-- 临时脚本在 Hermes 异常崩溃时可能残留于系统临时目录。
+- 临时脚本在 Hermes 异常崩溃或清理线程启动失败时可能残留于系统临时目录。
 - 不修改 Hermes 源码、配置或快照文件；只替换当前进程内 `tools.environments.local`
   的 `subprocess` 引用。

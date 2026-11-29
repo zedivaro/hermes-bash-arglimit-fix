@@ -1,9 +1,9 @@
 """Run Hermes' generated bash script as ``bash <file>`` instead of ``bash -c``.
 
 Git for Windows' MSYS runtime truncates a ``-c`` argument at about 8 KiB
-(measured: 8186 bytes). Hermes wraps every terminal command in a generated
-script of roughly 2-3 KiB plus the user's command, so any command longer than
-~5 KiB is cut off mid-line: the environment snapshot is never refreshed
+(measured: 8186 characters). Hermes wraps every terminal command in a generated
+script of roughly 1.2 KiB plus the user's command, so a command longer than
+roughly 7 KiB is cut off mid-line: the environment snapshot is never refreshed
 (exports stop persisting), the CWD marker is lost, and every call exits 2.
 
 This plugin removes the argv limit by writing the generated script to a
@@ -15,29 +15,41 @@ No brace-group or ``-s`` stdin trick is needed: the script is read from the
 file, so commands inside it keep the stdin they had under ``bash -c``.
 
 Only the exact Hermes shape ``[bash, ("-l"), "-c", script]`` is converted.
-Other programs, non-bash Popen calls and non-``-c`` invocations pass through
-untouched. The patch is idempotent and fails open: if writing or spawning the
-temporary script raises, the original ``bash -c`` invocation still runs.
+Other programs, non-bash Popen calls, ``shell=True``, and non-bash
+``executable=`` invocations pass through untouched. The patch is idempotent,
+unwraps a previous plugin proxy, and fails closed: if a script cannot be
+written or spawned as a file and is too long for a safe ``bash -c`` fallback,
+it is refused instead of being run partially. A short script may fall back to
+the original invocation. Once Popen returns, bookkeeping and cleanup failures
+are logged but never trigger a second spawn.
 
 The temporary script is deleted by a watcher thread once the child exits. If
-Hermes itself crashes the file can remain in the system temp directory, which
-the OS cleans up.
+the watcher cannot start or Hermes itself crashes, the file can remain in the
+system temp directory until deleted manually or by OS maintenance; Windows
+does not purge ``%TEMP%`` automatically on crash.
 """
 from __future__ import annotations
 
 import collections
 import logging
+import ntpath
 import os
 import tempfile
 import threading
 
-__version__ = "3.0.0"
+__version__ = "3.1.0"
 
 logger = logging.getLogger(__name__)
 
 _MARKER = "_hermes_bash_script_fix"
+_OLD_MARKERS = ("_hermes_bash_s_fix",)
 _ENABLED = os.name == "nt" or os.environ.get("HERMES_BASH_SCRIPT_FORCE") == "1"
 _BASH_NAMES = frozenset({"bash", "bash.exe"})
+# Git for Windows truncates a bash -c argument at 8186 characters (measured).
+# Keep a margin so a fallback never lands on the boundary.
+_MAX_SAFE_C_ARG = 8000
+_EXTENDED_UNC = "\\\\?\\UNC\\"
+_EXTENDED = "\\\\?\\"
 
 # Small ring buffer for diagnostics/tests: argv of converted spawns.
 _RECENT_SPAWNS: collections.deque = collections.deque(maxlen=32)
@@ -56,17 +68,46 @@ def _bash_c_script(args):
     exe = os.path.basename(str(args[0])).lower()
     if exe not in _BASH_NAMES:
         return None
-    return list(args[:-2]), args[-1]
+    base = list(args[:-2])
+    if len(base) > 2 or (len(base) == 2 and base[1] != "-l"):
+        return None
+    return base, args[-1]
 
 
 def _msys_path(path):
-    """Convert a Windows path to the ``/c/...`` form Git-Bash opens reliably."""
+    """Convert a Windows path to the ``/c/...`` form Git-Bash opens reliably.
+
+    Extended-length prefixes and UNC shares are normalised because MSYS bash
+    does not understand ``\\\\?\\`` and expects ``//server/share`` for UNC.
+    """
+    path = os.fspath(path)
+    if isinstance(path, bytes):
+        path = os.fsdecode(path)
     if os.name != "nt":
         return path
-    drive, rest = os.path.splitdrive(os.path.abspath(path))
+    if path.startswith("-"):
+        path = "./" + path
+    original = path
+    extended = False
+    lowered = path.lower()
+    if lowered.startswith(_EXTENDED_UNC.lower()):
+        path = "\\\\" + path[len(_EXTENDED_UNC):]
+        extended = True
+    elif lowered.startswith(_EXTENDED.lower()):
+        path = path[len(_EXTENDED):]
+        extended = True
+    if extended and not ntpath.splitdrive(path)[0]:
+        # \\?\Volume{...} and other object-namespace paths have no drive to
+        # translate. Never abspath them relative to the cwd; fail closed so
+        # the caller can fall back or report the unsupported path.
+        raise ValueError(f"unsupported extended-length path: {original}")
+    drive, rest = ntpath.splitdrive(ntpath.abspath(path))
+    rest = rest.replace("\\", "/")
     if not drive:
         return path.replace("\\", "/")
-    return "/" + drive.rstrip(":").lower() + rest.replace("\\", "/")
+    if drive.startswith("\\\\"):
+        return "//" + drive.lstrip("\\").replace("\\", "/") + rest
+    return "/" + drive.rstrip(":").lower() + rest
 
 
 def _unlink(path):
@@ -77,11 +118,22 @@ def _unlink(path):
 
 
 def _write_script_file(script):
+    if "\x00" in script:
+        raise ValueError("bash script contains NUL")
     fd, path = tempfile.mkstemp(prefix="hermes-bash-", suffix=".sh")
     try:
-        with os.fdopen(fd, "wb") as handle:
+        handle = os.fdopen(fd, "wb")
+    except BaseException:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        _unlink(path)
+        raise
+    try:
+        with handle:
             handle.write(script.encode("utf-8"))
-    except Exception:
+    except BaseException:
         _unlink(path)
         raise
     return path
@@ -100,16 +152,37 @@ def _cleanup_when_done(proc, path):
 
 def _popen_script_file(real, base, script, kwargs):
     path = _write_script_file(script)
-    argv = [*base, _msys_path(path)]
     try:
-        proc = real.Popen(argv, **kwargs)
-    except Exception:
+        argv = [*base, _msys_path(path)]
+    except BaseException:
         _unlink(path)
         raise
-    proc._hermes_bash_script_argv = argv
-    proc._hermes_bash_script_path = path
-    _RECENT_SPAWNS.append(tuple(argv))
-    _cleanup_when_done(proc, path)
+    try:
+        proc = real.Popen(argv, **kwargs)
+    except BaseException:
+        _unlink(path)
+        raise
+    # The command is running now. Never let bookkeeping or cleanup-watcher
+    # failures reach the caller's fallback path: that would spawn it twice.
+    try:
+        proc._hermes_bash_script_argv = argv
+        proc._hermes_bash_script_path = path
+        _RECENT_SPAWNS.append(tuple(argv))
+    except Exception:
+        logger.warning("hermes-bash-arglimit-fix: spawn bookkeeping failed", exc_info=True)
+    try:
+        _cleanup_when_done(proc, path)
+    except Exception:
+        logger.warning(
+            "hermes-bash-arglimit-fix: cleanup watcher failed; temp script remains: %s",
+            path,
+            exc_info=True,
+        )
+        try:
+            if proc.poll() is not None:
+                _unlink(path)
+        except Exception:
+            pass
     return proc
 
 
@@ -136,17 +209,34 @@ class _SubprocessProxy:
             spec = None
         if spec is None:
             return real.Popen(args, **kwargs)
+        if kwargs.get("shell"):
+            return real.Popen(args, **kwargs)
+        executable = kwargs.get("executable")
+        if executable:
+            try:
+                executable_name = os.path.basename(os.fspath(executable)).lower()
+            except TypeError:
+                executable_name = ""
+            if executable_name not in _BASH_NAMES:
+                return real.Popen(args, **kwargs)
         base, script = spec
+        if "\x00" in script:
+            raise ValueError("hermes-bash-arglimit-fix: refusing a script containing NUL")
         try:
             return _popen_script_file(real, base, script, kwargs)
-        except Exception:
-            # Fail open: the original invocation still runs (and may truncate,
-            # exactly as without this plugin).
+        except Exception as exc:
             logger.warning(
-                "hermes-bash-arglimit-fix: script-file conversion failed; using bash -c",
+                "hermes-bash-arglimit-fix: script-file conversion failed; "
+                "falling back only if the script fits under %d characters",
+                _MAX_SAFE_C_ARG,
                 exc_info=True,
             )
-            return real.Popen(args, **kwargs)
+            if len(script) <= _MAX_SAFE_C_ARG:
+                return real.Popen(args, **kwargs)
+            raise RuntimeError(
+                "hermes-bash-arglimit-fix: refusing to run a "
+                f"{len(script)}-character script through bash -c after conversion failed"
+            ) from exc
 
 
 def apply():
@@ -160,16 +250,24 @@ def apply():
     if current is None:
         logger.warning("hermes-bash-arglimit-fix: local.subprocess not found; leaving it alone")
         return False
-    if (isinstance(current, _SubprocessProxy)
-            or getattr(current, _MARKER, False)
-            or getattr(current, "_hermes_bash_s_fix", False)):
+    if isinstance(current, _SubprocessProxy):
         return False
+    is_old_proxy = (
+        getattr(current, _MARKER, False)
+        or any(getattr(current, marker, False) for marker in _OLD_MARKERS)
+    )
+    if is_old_proxy:
+        real = getattr(current, "_real", None)
+        if real is None:
+            logger.warning("hermes-bash-arglimit-fix: old proxy has no _real; leaving it alone")
+            return False
+        current = real
     try:
         local_env.subprocess = _SubprocessProxy(current)
     except Exception:
         logger.warning("hermes-bash-arglimit-fix: patch failed", exc_info=True)
         return False
-    logger.info("hermes-bash-arglimit-fix: bash script-file spawn installed")
+    logger.info("hermes-bash-arglimit-fix: script-file spawn installed (v%s)", __version__)
     return True
 
 
