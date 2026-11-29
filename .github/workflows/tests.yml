@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   windows:
-    name: Windows / Python 3.13
+    name: Windows / Python 3.14
     runs-on: windows-latest
     timeout-minutes: 30
 
@@ -22,9 +22,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          # Hermes v0.23.5 pins Pillow 13 on Python 3.14, which conflicts with
-          # browser-harness's Pillow 12.3.0 dependency; 3.13 is the stable CI target.
-          python-version: "3.13"
+          python-version: "3.14"
 
       - name: Check out Hermes Agent
         uses: actions/checkout@v4
@@ -37,7 +35,11 @@ jobs:
         shell: bash
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e ./.hermes-agent
+          # Hermes' full Python 3.14 dependency set conflicts with browser-harness's
+          # Pillow 12.3.0 pin. The tests only import ruamel.yaml, requests and psutil,
+          # so install Hermes itself without dependencies and add those explicitly.
+          python -m pip install -e ./.hermes-agent --no-deps
+          python -m pip install "ruamel.yaml==0.18.16" "requests==2.34.2" "psutil==7.2.2"
 
       - name: Run tests
         shell: bash
