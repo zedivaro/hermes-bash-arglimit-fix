@@ -8,3 +8,6 @@ htmlcov/
 *.egg-info/
 .venv/
 venv/
+.DS_Store
+Thumbs.db
+desktop.ini

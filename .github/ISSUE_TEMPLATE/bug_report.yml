@@ -1,0 +1,74 @@
+name: Bug report
+description: 报告终端截断、安装或兼容性问题
+title: "[Bug]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请先确认使用的是最新版本，并附上可复现的最小命令。不要粘贴凭据或敏感日志。
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: 发生了什么？
+      description: 描述实际行为，包括退出码和关键输出。
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 复现步骤
+      description: 给出最小命令、调用方式（terminal / stdin_data / 其他）和触发长度。
+      render: shell
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望行为
+    validations:
+      required: true
+
+  - type: input
+    id: plugin-version
+    attributes:
+      label: 插件版本
+      placeholder: "3.1.0"
+    validations:
+      required: true
+
+  - type: input
+    id: hermes-version
+    attributes:
+      label: Hermes 版本
+      description: 运行 `hermes --version` 的输出。
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Windows 与 Git Bash 版本
+      description: Windows 版本，以及 `bash --version` 的第一行。
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志
+      description: 相关终端输出；如果有 `unexpected EOF`，请保留完整片段。
+      render: text
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 我已搜索现有 issue，确认不是重复问题。
+          required: true
+        - label: 我已移除凭据、令牌和个人路径等敏感信息。
+          required: true
+        - label: 我使用的是受支持的平台（Windows + Git for Windows）。

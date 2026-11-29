@@ -1,7 +1,21 @@
 # hermes-bash-arglimit-fix v3.1.0
 
+[![Windows tests](https://github.com/zedivaro/hermes-bash-arglimit-fix/actions/workflows/tests.yml/badge.svg)](https://github.com/zedivaro/hermes-bash-arglimit-fix/actions/workflows/tests.yml)
+
 修复 Windows 版 Hermes 在 Git for Windows 上的终端截断问题：不再把生成的 wrapper
 塞进 `bash -c`，而是写入临时脚本文件，用 `bash <file>` 执行。
+
+- 对 Hermes 透明：不修改源码、配置或快照文件
+- 只改写精确的 `bash [-l] -c <script>` 调用
+- 长脚本 fail-closed，绝不执行被截断的前缀
+- 19 个回归/集成测试
+
+## 兼容性
+
+- Windows 11 + Git for Windows（MSYS）
+- Hermes Agent v0.23.5 实测；依赖 `tools.environments.local` 的 `subprocess` 接口
+- Python 3.11–3.14（随 Hermes 支持范围）
+- 非 Windows 默认不启用；开发/测试可设置 `HERMES_BASH_SCRIPT_FORCE=1`
 
 ## 症状
 
@@ -20,7 +34,7 @@ Git for Windows 的 MSYS 运行时会把 `-c` 的脚本**整体硬截断在 8186
 - 当前 Hermes 的空命令 wrapper 约 1.2 KB，`echo hi` 约 1.2 KB
 - wrapper 加上用户命令超过 8186 字符时，截断点落在用户命令或 wrapper 尾部，
   尾部的快照重写、cwd marker、`exit` 全部丢失
-- 截断落在引号内时，bash 报 `unexpected EOF while looking for matching `'`
+- 截断落在引号内时，bash 报 "unexpected EOF while looking for matching '" 错误
 - 因此单条用户命令超过约 7 KB 就会触发；v3 不再依赖压缩 wrapper。
 
 注意：`BASH_EXECUTION_STRING` 也显示为 8186 个字符，但这只是结果，不是原因；实际执行的
@@ -78,14 +92,38 @@ stdin（`sudo -S`、`cat > file`），只能再分出一条“写临时文件”
 
 ## 安装与启用
 
-插件位于用户插件目录：
+### 从 GitHub 安装（推荐）
 
-```text
-%LOCALAPPDATA%\hermes\plugins\hermes-bash-arglimit-fix\
+```bash
+hermes plugins install zedivaro/hermes-bash-arglimit-fix --enable
 ```
 
-并已在 `%LOCALAPPDATA%\hermes\config.yaml` 的 `plugins.enabled` 中启用。
-修改插件文件后需要**重启 Hermes** 才会重新加载；当前运行中的进程仍持有旧实现。
+`--enable` 会在安装后立即启用。若安装时没有启用：
+
+```bash
+hermes plugins enable hermes-bash-arglimit-fix
+hermes plugins doctor hermes-bash-arglimit-fix
+```
+
+更新已安装版本：
+
+```bash
+hermes plugins update hermes-bash-arglimit-fix
+```
+
+安装或更新后必须**重启 Hermes**（尤其是 `hermes serve`）；当前进程仍持有旧模块。
+
+### 手动安装（开发/离线）
+
+在 `cmd.exe` 中：
+
+```bat
+git clone https://github.com/zedivaro/hermes-bash-arglimit-fix.git "%LOCALAPPDATA%\hermes\plugins\hermes-bash-arglimit-fix"
+hermes plugins enable hermes-bash-arglimit-fix
+```
+
+仓库根目录本身就是插件目录；`plugin.yaml` 的 `name` 必须保持为
+`hermes-bash-arglimit-fix`。手动安装的副本不会自动更新，更新时重新执行 `git pull`。
 
 ## 验证
 
@@ -135,3 +173,28 @@ python tests/test_bash_script_file.py
 - 临时脚本在 Hermes 异常崩溃或清理线程启动失败时可能残留于系统临时目录。
 - 不修改 Hermes 源码、配置或快照文件；只替换当前进程内 `tools.environments.local`
   的 `subprocess` 引用。
+- `hermes plugins validate .` 会报告 `no core override` 和私有核心 import；这是本插件
+  必须替换 `tools.environments.local.subprocess` 的设计代价，不影响加载和运行。
+
+## 开发与贡献
+
+```bash
+git clone https://github.com/zedivaro/hermes-bash-arglimit-fix.git
+cd hermes-bash-arglimit-fix
+python tests/test_bash_script_file.py
+```
+
+测试默认从 `%LOCALAPPDATA%\hermes\hermes-agent` 加载 Hermes 源码；其他位置用
+`HERMES_AGENT_SRC` 指定。提交前请同时运行：
+
+```bash
+python -m py_compile __init__.py tests/test_bash_script_file.py
+git diff --check
+```
+
+详见 [CONTRIBUTING.md](CONTRIBUTING.md)。CI 在 Windows runner 上执行同一套测试：
+`.github/workflows/tests.yml`。
+
+## 许可证
+
+MIT，见 [LICENSE](LICENSE)。

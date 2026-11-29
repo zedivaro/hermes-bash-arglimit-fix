@@ -1,4 +1,11 @@
 name: hermes-bash-arglimit-fix
 version: "3.1.0"
 description: Run Hermes' terminal script as bash <file> instead of bash -c, avoiding Windows' ~8 KiB argv limit.
-author: Hermes Agent
+author: zedivaro
+license: MIT
+homepage: https://github.com/zedivaro/hermes-bash-arglimit-fix
+tags:
+  - windows
+  - terminal
+  - bash
+  - workaround

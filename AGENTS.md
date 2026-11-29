@@ -21,7 +21,13 @@ hermes-bash-arglimit-fix 是 Hermes Agent 的用户插件（v3.1.0），只做�
     __init__.py                     插件实现，register() 是入口
     plugin.yaml                     manifest；name 必须等于目录名
     README.md                       中文原理、安装、验证说明
+    CONTRIBUTING.md                 开发、测试与 PR 约定
+    CHANGELOG.md                    版本变更记录
+    LICENSE                         MIT 许可证
+    SECURITY.md                     漏洞报告方式
     tests/test_bash_script_file.py  19 个回归/集成测试
+    .github/workflows/tests.yml     Windows CI
+    .github/ISSUE_TEMPLATE/         问题模板
     AGENTS.md                       本文件
 
 ## 关键位置
@@ -117,6 +123,18 @@ v3.1.0 已处理 v3.0.0 的已知缺口：
 - 非 Windows 平台需 `HERMES_BASH_SCRIPT_FORCE=1` 才会启用；启用后路径按 POSIX 处理。
 - 失败路径目前由单元测试覆盖，没有在真实 `LocalEnvironment` 中注入写失败的集成测试。
 
+## GitHub 仓库
+
+- 公开仓库地址按 `zedivaro/hermes-bash-arglimit-fix` 编写；README 安装命令为
+  `hermes plugins install zedivaro/hermes-bash-arglimit-fix --enable`。
+- CI 是 `.github/workflows/tests.yml`：Windows runner + Python 3.14，检出 Hermes
+  `v0.23.5` 到 `.hermes-agent`，安装后用系统 Git Bash 跑完整测试。
+- 发布流程：同步 `__init__.py` 与 `plugin.yaml` 版本 → 更新 `CHANGELOG.md` → 跑测试 →
+  提交 → 打 `vX.Y.Z` tag。推送和创建 GitHub Release 属于工作目录外操作，需用户授权。
+- 不要在 CI 或本地测试中写入仓库外的持久文件；测试临时文件必须位于仓库内或系统临时目录。
+- `hermes plugins validate .` 的 `no core override` / private core imports 报告是预期结果：
+  插件必须替换 `tools.environments.local.subprocess`，不能改用公开 hook。
+
 ## 权限约束
 
 默认禁止修改工作目录外的任何内容。允许的例外只有：Hermes 框架自动产生的日志、shell 快照、state.db、插件临时文件，以及记忆写入。
@@ -129,3 +147,4 @@ v3.1.0 已处理 v3.0.0 的已知缺口：
 - 提交信息使用 `fix:`、`test:`、`docs:`、`chore:` 前缀。
 - 不提交 `__pycache__/`、`*.pyc`、`.bash-script-test-*/`。
 - 每次提交前跑完整测试；行为变更同时补测试。
+- 版本发布使用 annotated tag `vX.Y.Z`，tag 指向通过 CI 的提交。
